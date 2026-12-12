@@ -93,7 +93,8 @@ async function publishSparkle(
   extras: { filename: string; body: string }[] = [],
   options: { release?: boolean } = {},
 ) {
-  const files = [{ filename: ZIP }, { filename: `${ZIP}.sig` }, ...extras.map((file) => ({ filename: file.filename }))]
+  const filenames = [...new Set([ZIP, `${ZIP}.sig`, ...extras.map((file) => file.filename)])]
+  const files = filenames.map((filename) => ({ filename }))
   const init = await initUpload(app, { channel: 'stable', version, files })
   for (const file of init.files) {
     const extra = extras.find((entry) => entry.filename === file.filename)

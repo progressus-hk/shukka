@@ -48,5 +48,12 @@ export const bundledMigrations = [
     "breakpoints": true,
     "hash": "dd9c1e259b8e6914fe32897f7f24c4a3c10b114a5f9e12117122bd71f88bda42",
     "body": "ALTER TABLE `versions` ADD `metadata` text DEFAULT '{}' NOT NULL;"
+  },
+  {
+    "tag": "0007_good_shape",
+    "when": 1796974823126,
+    "breakpoints": true,
+    "hash": "9ad1f3d637e034f5d556459fee1336d90174c77372ae4bc128163d68ade25f3d",
+    "body": "DROP INDEX `pending_uploads_channel_version_unique`;--> statement-breakpoint\nCREATE INDEX `pending_uploads_channel_version_idx` ON `pending_uploads` (`channel_id`,`version`);--> statement-breakpoint\nCREATE UNIQUE INDEX `artifacts_version_filename_unique` ON `artifacts` (`version_id`,`filename`);"
   }
 ] as const

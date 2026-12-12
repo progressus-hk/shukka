@@ -134,12 +134,20 @@ export type UpdateAppInput = {
   s3ForcePathStyle: boolean
 }
 
+export type FinalizeNote = {
+  locale: string
+  markdown: string
+  html: string
+  text: string
+}
+
 export type FinalizeInput = {
   uploadId: string
   appId: number
   channelId: number
   version: string
-  metadata: JsonObject
+  metadata?: JsonObject
+  notes?: FinalizeNote[]
   artifacts: { filename: string; s3Key: string; size: number; kind: ArtifactKind }[]
   release: boolean
   now: number
@@ -225,7 +233,7 @@ export type Store = {
 
   listExpiredPending(appId: number, now: number): Promise<PendingUpload[]>
   deletePendingUploads(ids: string[]): Promise<void>
-  getPendingByChannelVersion(channelId: number, version: string): Promise<PendingUpload | null>
+  listPendingByChannelVersion(channelId: number, version: string): Promise<PendingUpload[]>
   getPendingById(id: string): Promise<PendingUpload | null>
   insertPending(input: InsertPendingInput): Promise<StoreResult<void>>
   setPendingExpiresAt(id: string, expiresAt: number): Promise<void>

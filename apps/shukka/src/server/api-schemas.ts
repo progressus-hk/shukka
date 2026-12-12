@@ -72,11 +72,14 @@ export const uploadInitBodySchema = z.object({
 export const releaseMetadataBodySchema = z.object({ metadata: releaseMetadataSchema })
 export const releaseMetadataResponseSchema = releaseMetadataBodySchema.extend({ version: z.string() })
 
+export const uploadFinalizeNotesSchema = z.record(z.string(), z.string().min(1).max(NOTE_MARKDOWN_MAX_CHARS))
+
 export const uploadFinalizeBodySchema = z.object({
   uploadId: z.string().min(1),
   app: z.string().optional(),
   release: z.boolean().optional(),
   metadata: releaseMetadataSchema.optional(),
+  notes: uploadFinalizeNotesSchema.optional(),
 })
 
 export const publicAppSchema = z.object({

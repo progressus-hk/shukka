@@ -20,15 +20,15 @@ You need four facts before publishing. **Ask the user for any you don't know —
 
 ## Publish protocol
 
-JSON request bodies; errors come back as `{ "error": <code>, "message": <string> }` where `error` is one of `unauthorized` (bad or revoked key), `forbidden` (key belongs to a different app), `not_found`, `conflict` (that version already exists on the channel), `invalid_request`, `storage_error`, or `metadata_error`.
+JSON request bodies; errors come back as `{ "error": <code>, "message": <string> }` where `error` is one of `unauthorized` (bad or revoked key), `forbidden` (key belongs to a different app), `not_found`, `conflict` (that version is already released or a filename collides with the draft / another active upload), `invalid_request`, `storage_error`, or `metadata_error`.
 
 1. **Init** — `POST {baseUrl}/api/v1/upload/init` with header `Authorization: Bearer shk_...` and body:
    ```json
    { "app": "<appSlug>", "channel": "<channel>", "version": "<version>", "files": [{ "filename": "<name>", "size": <bytes> }] }
    ```
-   The file list is the adapter-collected output. Electron: installers, `*.blockmap`, `latest*.yml` in a flat directory (at least one `.yml`). Tauri: updater artifacts with matching `.sig` (and optional `latest.json`) from `bundle/` or a platform subdir; `*.AppDir` is skipped. Sparkle: `appcast.xml` and/or a zip/dmg plus a matching `.sig` from `sign_update`. The response contains `uploadId` and, per file, a presigned `uploadUrl`.
+   The file list is the adapter-collected output. On initial creation of a version: Electron requires installers, `*.blockmap`, `latest*.yml` in a flat directory (at least one `.yml`); Tauri requires updater artifacts with matching `.sig` (and optional `latest.json`) from `bundle/` or a platform subdir (`*.AppDir` is skipped); Sparkle requires `appcast.xml` and/or a zip/dmg plus a matching `.sig` from `sign_update`. If the target `(channel, version)` already exists as a **draft**, additional OS builds may call `init` with non-overlapping filenames to append to that draft (sequentially or concurrently); released versions return `409 conflict`. The response contains `uploadId` and, per file, a presigned `uploadUrl`.
 2. **Upload** — `PUT` each file's raw bytes to its `uploadUrl` (direct to S3; URLs expire one hour after init). Send the exact byte count as `content-length`.
-3. **Finalize** — `POST {baseUrl}/api/v1/upload/finalize` with the same auth header and body `{ "uploadId": "<id>", "app": "<appSlug>" }`. This creates a **draft** by default (feed unchanged). Pass `"release": true` to write `releasedAt` and flip the channel current version in the same call. Metadata whose declared version disagrees with the upload version fails the whole release. Sparkle declares version as `sparkle:shortVersionString` when present, otherwise `sparkle:version`, and the uploaded appcast must contain exactly one `<item>`.
+3. **Finalize** — `POST {baseUrl}/api/v1/upload/finalize` with the same auth header and body `{ "uploadId": "<id>", "app": "<appSlug>" }`. This creates a **draft** by default (or appends to an existing draft, feed unchanged). Pass `"release": true` to write `releasedAt` and flip the channel current version in the same call. Optional `"notes": { "<locale>": "<markdown>" }` upserts per-locale release notes atomically (requires Release log enabled on the app; max 64 KiB per locale). Metadata whose declared version disagrees with the upload version fails the whole release. Sparkle declares version as `sparkle:shortVersionString` when present, otherwise `sparkle:version`, and the uploaded appcast must contain exactly one `<item>`.
 
 To promote a draft later: `PATCH {baseUrl}/api/v1/apps/{appSlug}/channels/{channel}` with `{ "currentVersion": "<version>" }` and the same API key.
 
@@ -42,6 +42,6 @@ To promote a draft later: `PATCH {baseUrl}/api/v1/apps/{appSlug}/channels/{chann
 
 ## Custom release metadata
 
-If the user supplies custom release data, pass it as `metadata` on finalize, the Action `metadata` input, or standalone `SHUKKA_METADATA`. It must be a JSON object, at most 16 KiB of compact UTF-8 JSON, and defaults to `{}`. Validate before init. This is separate from updater manifest files. Metadata is public once the version is released; never put credentials in it.
+If the user supplies custom release data, pass it as `metadata` on finalize, the Action `metadata` input, or standalone `SHUKKA_METADATA`. It must be a JSON object, at most 16 KiB of compact UTF-8 JSON, and defaults to `{}` (omitting it when appending to a draft preserves existing draft metadata). Validate before init. This is separate from updater manifest files. Metadata is public once the version is released; never put credentials in it.
 
 Verify it using `GET /api/v1/apps/{appSlug}/channels/{channel}/versions/{version}/metadata`. Anonymous reads expose released versions only; use an app key for drafts. To edit later, authenticated `PUT` at the same path accepts `{ "metadata": { ... } }`, replaces the whole object, and returns `{ version, metadata }`. `{}` clears it. Edits do not change artifacts, release time, or channel current.

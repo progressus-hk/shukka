@@ -37,7 +37,7 @@ Point the channel back at any published version in the panel. The switch is inst
 
 - Deleting a version / channel / app also deletes the S3 objects it owns. This cannot be undone.
 - If you delete the current version, the channel falls back to the newest remaining published version, or clears if none remain.
-- Version artifacts cannot be modified after upload completes. They can only be deleted.
+- Published version artifacts cannot be modified after release — they can only be deleted. Draft versions can accept additional non-overlapping artifact uploads (for example from separate OS runners) before promotion.
 
 ## Download counts and trends
 

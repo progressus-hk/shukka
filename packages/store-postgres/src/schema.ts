@@ -137,7 +137,11 @@ export const artifacts = pgTable(
     /** 'metadata' for latest*.yml served inline, 'artifact' for redirected binaries. */
     kind: text('kind', { enum: ['metadata', 'artifact'] }).notNull(),
   },
-  (t) => [index('artifacts_version_idx').on(t.versionId), index('artifacts_filename_idx').on(t.filename)],
+  (t) => [
+    index('artifacts_version_idx').on(t.versionId),
+    index('artifacts_filename_idx').on(t.filename),
+    uniqueIndex('artifacts_version_filename_unique').on(t.versionId, t.filename),
+  ],
 )
 
 export const apiKeys = pgTable(
@@ -176,5 +180,5 @@ export const pendingUploads = pgTable(
     createdAt: integer('created_at').notNull().default(now),
     expiresAt: integer('expires_at').notNull(),
   },
-  (t) => [uniqueIndex('pending_uploads_channel_version_unique').on(t.channelId, t.version)],
+  (t) => [index('pending_uploads_channel_version_idx').on(t.channelId, t.version)],
 )

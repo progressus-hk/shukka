@@ -6,14 +6,44 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 type CollectedFile = { filename: string; path: string; size: number }
 
 // The action script is plain ESM with no .d.ts; keep the contract local to this file.
-const { apiRequest, collectFiles, detectUpdaterKind, finalizeWithRetry, parseApiBody, readInput, versionFromMetadata, parseReleaseMetadata } = (await import(
+const {
+  apiRequest,
+  collectFiles,
+  detectUpdaterKind,
+  finalizeWithRetry,
+  parseApiBody,
+  readInput,
+  versionFromMetadata,
+  parseReleaseMetadata,
+  parseReleaseNotesInput,
+} = (await import(
   // @ts-expect-error — scripts/shukka-upload.mjs has no declaration file
   '../scripts/shukka-upload.mjs'
 )) as {
   apiRequest: (serverUrl: string, method: string, path: string, apiKey: string, body?: unknown) => Promise<{ status: number; ok: boolean; payload: unknown }>
-  finalizeWithRetry: (serverUrl: string, apiKey: string, options: { app: string; channel: string; version: string; uploadId: string; release: boolean; metadata: Record<string, unknown> }, attempts?: number) => Promise<{ version: string; channel: string }>
+  finalizeWithRetry: (
+    serverUrl: string,
+    apiKey: string,
+    options: {
+      app: string
+      channel: string
+      version: string
+      uploadId: string
+      release: boolean
+      metadata?: Record<string, unknown>
+      notes?: Record<string, string>
+      probeFilename?: string
+    },
+    attempts?: number,
+  ) => Promise<{ version: string; channel: string }>
   parseApiBody: (text: string) => unknown
   parseReleaseMetadata: (text: string) => Record<string, unknown>
+  parseReleaseNotesInput: (options?: {
+    notes?: string
+    notesFile?: string
+    notesLocale?: string
+    notesJson?: string
+  }) => Record<string, string> | undefined
   collectFiles: (directory: string, kind?: string) => Promise<CollectedFile[]>
   detectUpdaterKind: (directory: string, override?: string) => Promise<'electron' | 'tauri' | 'sparkle' | 'sdk'>
   versionFromMetadata: (
@@ -485,5 +515,104 @@ describe('uploader API resilience', () => {
     expect(fetch).toHaveBeenCalledWith('https://shukka.test/metadata', {
       method: 'GET', headers: { authorization: 'Bearer shk_key' },
     })
+  })
+
+  it('probes the batch artifact with manual redirects so another OS draft cannot mask a failed finalize', async () => {
+    vi.useFakeTimers()
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response('<html>503</html>', { status: 503 }))
+      .mockResolvedValueOnce(new Response('{"error":"not_found"}', { status: 404 }))
+      .mockResolvedValueOnce(new Response('{"version":"1.0.0","channel":"stable"}', { status: 200 }))
+    vi.stubGlobal('fetch', fetch)
+
+    const result = finalizeWithRetry('https://shukka.test/', 'shk_key', {
+      app: 'acme',
+      channel: 'stable',
+      version: '1.0.0',
+      uploadId: 'upload-win',
+      release: false,
+      notes: { 'en-US': '# Win notes' },
+      probeFilename: 'Acme-Setup-1.0.0.exe',
+    })
+    await vi.runAllTimersAsync()
+    await expect(result).resolves.toEqual({ version: '1.0.0', channel: 'stable' })
+
+    // First finalize forwards notes and omits metadata when undefined.
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      app: 'acme',
+      uploadId: 'upload-win',
+      release: false,
+      notes: { 'en-US': '# Win notes' },
+    })
+    // Probe checks the batch artifact with redirect: 'manual'.
+    expect(fetch.mock.calls[1]).toEqual([
+      'https://shukka.test/api/v1/apps/acme/channels/stable/versions/1.0.0/artifacts/Acme-Setup-1.0.0.exe',
+      { method: 'GET', headers: { authorization: 'Bearer shk_key' }, redirect: 'manual' },
+    ])
+  })
+
+  it('treats a 302 batch artifact probe as already finalized', async () => {
+    const fetch = vi.fn()
+      .mockRejectedValueOnce(new TypeError('network reset'))
+      .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: 'https://s3.test/file' } }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(
+      finalizeWithRetry('https://shukka.test', 'shk_key', {
+        app: 'acme',
+        channel: 'stable',
+        version: '1.0.0',
+        uploadId: 'upload-win',
+        release: false,
+        probeFilename: 'Acme-Setup-1.0.0.exe',
+      }),
+    ).resolves.toEqual({ version: '1.0.0', channel: 'stable' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('release notes input', () => {
+  it('parses inline notes, notes-file, and multi-locale notes-json with canonical locales', () => {
+    expect(parseReleaseNotesInput()).toBeUndefined()
+    expect(parseReleaseNotesInput({ notes: '## Fixed bugs', notesLocale: 'en-us' })).toEqual({
+      'en-US': '## Fixed bugs',
+    })
+
+    const dir = tempDir()
+    const filePath = join(dir, 'NOTES.md')
+    write(filePath, '# Release 2.0\n- New feature\n')
+    expect(parseReleaseNotesInput({ notesFile: filePath, notesLocale: 'zh-cn' })).toEqual({
+      'zh-CN': '# Release 2.0\n- New feature\n',
+    })
+
+    expect(
+      parseReleaseNotesInput({ notesJson: JSON.stringify({ 'en-us': 'English', 'zh-cn': '中文' }) }),
+    ).toEqual({ 'en-US': 'English', 'zh-CN': '中文' })
+    expect(parseReleaseNotesInput({ notesJson: '{}' })).toBeUndefined()
+  })
+
+  it('fails before upload for conflicting, invalid, empty, missing, or oversized notes inputs', () => {
+    const mock = mockExit()
+    try {
+      const invalidCases = [
+        { notes: 'hi', notesFile: '/tmp/notes.md' },
+        { notes: 'hi', notesJson: '{"en-US":"hi"}' },
+        { notesFile: '/tmp/notes.md', notesJson: '{"en-US":"hi"}' },
+        { notes: '   ', notesLocale: 'en-US' },
+        { notes: 'hi', notesLocale: 'not a locale' },
+        { notes: 'a'.repeat(64 * 1024 + 1), notesLocale: 'en-US' },
+        { notesFile: join(tempDir(), 'missing.md'), notesLocale: 'en-US' },
+        { notesJson: '{bad json' },
+        { notesJson: '[]' },
+        { notesJson: '{"en-US": 123}' },
+        { notesJson: '{"en-us":"a","en-US":"b"}' },
+        { notesJson: '{"en-US":"   "}' },
+      ]
+      for (const input of invalidCases) {
+        expect(() => parseReleaseNotesInput(input)).toThrow('process.exit(1)')
+      }
+    } finally {
+      mock.restore()
+    }
   })
 })

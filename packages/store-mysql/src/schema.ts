@@ -141,7 +141,11 @@ export const artifacts = mysqlTable(
     /** 'metadata' for latest*.yml served inline, 'artifact' for redirected binaries. */
     kind: varchar('kind', { length: 16, enum: ['metadata', 'artifact'] }).notNull(),
   },
-  (t) => [index('artifacts_version_idx').on(t.versionId), index('artifacts_filename_idx').on(t.filename)],
+  (t) => [
+    index('artifacts_version_idx').on(t.versionId),
+    index('artifacts_filename_idx').on(t.filename),
+    uniqueIndex('artifacts_version_filename_unique').on(t.versionId, t.filename),
+  ],
 )
 
 export const apiKeys = mysqlTable(
@@ -180,5 +184,5 @@ export const pendingUploads = mysqlTable(
     createdAt: int('created_at').notNull().default(now),
     expiresAt: int('expires_at').notNull(),
   },
-  (t) => [uniqueIndex('pending_uploads_channel_version_unique').on(t.channelId, t.version)],
+  (t) => [index('pending_uploads_channel_version_idx').on(t.channelId, t.version)],
 )

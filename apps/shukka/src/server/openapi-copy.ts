@@ -104,11 +104,12 @@ export const en = {
     initUpload: {
       summary: 'Start upload',
       description:
-        'Start a pending upload. Electron requires at least one `.yml`; Tauri requires `latest.json` and/or artifact+`.sig` pairs; Sparkle requires `appcast.xml` and/or archive+`.sig` (see spec).',
+        'Start a pending upload for a new version or append non-overlapping files to an existing draft (released versions return 409). On initial creation, Electron requires at least one `.yml`; Tauri requires `latest.json` and/or artifact+`.sig` pairs; Sparkle requires `appcast.xml` and/or archive+`.sig` (see spec).',
     },
     finalizeUpload: {
       summary: 'Finalize upload',
-      description: 'Creates a version. Default is draft; `release: true` goes live.',
+      description:
+        'Creates a version or atomically appends files to an existing draft. Default is draft; `release: true` goes live. Accepts optional custom `metadata` and per-locale Markdown `notes` (requires Release log enabled).',
     },
     getChannelFeed: {
       summary: 'Get channel feed',
@@ -223,11 +224,12 @@ export const zh = {
     initUpload: {
       summary: '开始上传',
       description:
-        '开始一次待完成的上传。Electron 至少需要一个 `.yml`；Tauri 需要 `latest.json` 和/或制品+`.sig` 成对；Sparkle 需要 `appcast.xml` 和/或归档+`.sig`（见 spec）。',
+        '为新版本开始待完成上传，或向同版本的现有草稿追加不重名文件（已发布版本返回 409）。首次创建时，Electron 至少需要一个 `.yml`；Tauri 需要 `latest.json` 和/或制品+`.sig` 成对；Sparkle 需要 `appcast.xml` 和/或归档+`.sig`（见 spec）。',
     },
     finalizeUpload: {
       summary: '完成上传',
-      description: '创建版本。默认是草稿；`release: true` 则立即上线。',
+      description:
+        '创建版本，或向现有草稿原子追加制品。默认是草稿；`release: true` 则立即上线。支持可选自定义 `metadata` 与按 locale 的 Markdown `notes`（需开启发布说明）。',
     },
     getChannelFeed: {
       summary: '读取渠道 feed',

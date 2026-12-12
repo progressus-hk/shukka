@@ -7,9 +7,25 @@ branding:
 
 inputs:
   metadata:
-    description: 'Custom release JSON object (max 16 KiB), publicly readable after release'
+    description: 'Optional custom release JSON object (max 16 KiB), publicly readable after release. When omitted while appending to an existing draft, existing draft metadata is preserved.'
     required: false
-    default: '{}'
+    default: ''
+  notes:
+    description: 'Optional Markdown release notes for notes-locale (max 64 KiB; requires Release log enabled on the app). Mutually exclusive with notes-file and notes-json.'
+    required: false
+    default: ''
+  notes-file:
+    description: 'Optional path to a Markdown release notes file for notes-locale (max 64 KiB; requires Release log enabled on the app). Mutually exclusive with notes and notes-json.'
+    required: false
+    default: ''
+  notes-locale:
+    description: 'BCP-47 locale for notes / notes-file (default en-US)'
+    required: false
+    default: 'en-US'
+  notes-json:
+    description: 'Optional JSON object mapping BCP-47 locales to Markdown release notes (max 64 KiB each; requires Release log enabled on the app). Mutually exclusive with notes and notes-file.'
+    required: false
+    default: ''
   server-url:
     description: 'Base URL of the Shukka instance, e.g. https://updates.example.com'
     required: true
@@ -40,7 +56,7 @@ inputs:
     required: false
     default: 'false'
   release:
-    description: 'If true, the version goes live and the feed can see it. Default false leaves a draft the feed cannot see; promote later in the panel or PATCH the channel currentVersion.'
+    description: 'If true, the version goes live and the feed can see it (also promotes when appending to an existing draft). Default false leaves a draft so additional OS builds can append before promoting.'
     required: false
     default: 'false'
 

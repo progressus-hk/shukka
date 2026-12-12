@@ -8,7 +8,7 @@
  * Zero dependencies so the JavaScript action can run it without a build step.
  * Kind-specific collect/version live in scripts/updaters/*.mjs (do not import ~/server).
  */
-import { createReadStream } from 'node:fs'
+import { createReadStream, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectElectronFiles, inferElectronVersion } from './updaters/electron.mjs'
@@ -18,6 +18,7 @@ import { collectSparkleFiles, inferSparkleVersion } from './updaters/sparkle.mjs
 import { collectTauriFiles, inferTauriVersion } from './updaters/tauri.mjs'
 
 const MAX_ATTEMPTS = 3
+const MAX_NOTE_CHARS = 64 * 1024
 
 function required(name, value) {
   if (!value) fail(`Missing required input: ${name}`)
@@ -118,15 +119,110 @@ export function parseReleaseMetadata(text) {
   return metadata
 }
 
+function canonicalNoteLocale(raw) {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (!trimmed) fail('notes-locale must be a valid BCP-47 locale')
+  try {
+    const [canonical] = Intl.getCanonicalLocales(trimmed)
+    if (!canonical) fail(`Invalid release note locale: "${raw}"`)
+    return canonical
+  } catch {
+    fail(`Invalid release note locale: "${raw}"`)
+  }
+}
+
+function validateNoteMarkdown(locale, markdown) {
+  if (typeof markdown !== 'string' || !markdown.trim()) {
+    fail(`Release note for "${locale}" must be a non-empty Markdown string`)
+  }
+  if (markdown.length > MAX_NOTE_CHARS) {
+    fail(`Release note for "${locale}" must not exceed ${MAX_NOTE_CHARS} characters`)
+  }
+  return markdown
+}
+
+export function parseReleaseNotesInput({ notes = '', notesFile = '', notesLocale = 'en-US', notesJson = '' } = {}) {
+  const hasNotes = notes !== ''
+  const hasNotesFile = notesFile !== ''
+  const hasNotesJson = notesJson !== ''
+  if (hasNotesJson && (hasNotes || hasNotesFile)) {
+    fail('notes-json cannot be combined with notes or notes-file')
+  }
+  if (hasNotes && hasNotesFile) {
+    fail('notes and notes-file cannot both be set')
+  }
+  if (hasNotesJson) {
+    let parsed
+    try {
+      parsed = JSON.parse(notesJson)
+    } catch {
+      fail('notes-json must be valid JSON')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      fail('notes-json must be a JSON object mapping locale tags to Markdown strings')
+    }
+    const result = {}
+    for (const [rawLocale, markdown] of Object.entries(parsed)) {
+      const locale = canonicalNoteLocale(rawLocale)
+      if (Object.hasOwn(result, locale)) {
+        fail(`Duplicate release note locale in notes-json: "${locale}"`)
+      }
+      result[locale] = validateNoteMarkdown(locale, markdown)
+    }
+    return Object.keys(result).length > 0 ? result : undefined
+  }
+  if (hasNotesFile) {
+    const filePath = resolve(notesFile)
+    let content
+    try {
+      content = readFileSync(filePath, 'utf8')
+    } catch (error) {
+      fail(`Failed to read notes-file "${notesFile}": ${error.message}`)
+    }
+    const locale = canonicalNoteLocale(notesLocale || 'en-US')
+    return { [locale]: validateNoteMarkdown(locale, content) }
+  }
+  if (hasNotes) {
+    const locale = canonicalNoteLocale(notesLocale || 'en-US')
+    return { [locale]: validateNoteMarkdown(locale, notes) }
+  }
+  return undefined
+}
+
 const RETRYABLE_STATUS = (status) => status === 429 || status >= 500
 
-/** Finalizes; on network error / 5xx checks whether the version already exists before retrying. */
-export async function finalizeWithRetry(serverUrl, apiKey, { app, channel, version, uploadId, release, metadata }, attempts = MAX_ATTEMPTS) {
+async function probeFinalized(serverUrl, apiKey, { app, channel, version, probeFilename }) {
+  const base = serverUrl.replace(/\/+$/, '')
+  const versionPath = `/api/v1/apps/${encodeURIComponent(app)}/channels/${encodeURIComponent(channel)}/versions/${encodeURIComponent(version)}`
+  if (probeFilename) {
+    // Probe a file from this upload batch so a pre-existing draft from another OS cannot mask a failed finalize.
+    const response = await fetch(`${base}${versionPath}/artifacts/${encodeURIComponent(probeFilename)}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${apiKey}` },
+      redirect: 'manual',
+    }).catch(() => null)
+    return Boolean(response && (response.status === 302 || response.ok))
+  }
+  const probe = await apiRequest(serverUrl, 'GET', `${versionPath}/metadata`, apiKey).catch(() => null)
+  return Boolean(probe?.ok)
+}
+
+/** Finalizes; on network error / 5xx checks whether this upload already landed before retrying. */
+export async function finalizeWithRetry(
+  serverUrl,
+  apiKey,
+  { app, channel, version, uploadId, release, metadata, notes, probeFilename },
+  attempts = MAX_ATTEMPTS,
+) {
+  const body = { app, uploadId, release }
+  if (metadata !== undefined) body.metadata = metadata
+  if (notes !== undefined) body.notes = notes
+
   let lastError = ''
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     let result
     try {
-      result = await apiRequest(serverUrl, 'POST', '/api/v1/upload/finalize', apiKey, { app, uploadId, release, metadata })
+      result = await apiRequest(serverUrl, 'POST', '/api/v1/upload/finalize', apiKey, body)
     } catch (error) {
       lastError = error.message
     }
@@ -136,8 +232,9 @@ export async function finalizeWithRetry(serverUrl, apiKey, { app, channel, versi
     }
     if (result) lastError = `status ${result.status}`
     // A lost response may hide a successful finalize; a bound key can read drafts.
-    const probe = await apiRequest(serverUrl, 'GET', `/api/v1/apps/${encodeURIComponent(app)}/channels/${encodeURIComponent(channel)}/versions/${encodeURIComponent(version)}/metadata`, apiKey).catch(() => null)
-    if (probe?.ok) return { version, channel }
+    if (await probeFinalized(serverUrl, apiKey, { app, channel, version, probeFilename })) {
+      return { version, channel }
+    }
     if (attempt < attempts) await new Promise((done) => setTimeout(done, 2 ** attempt * 500))
   }
   fail(`/api/v1/upload/finalize failed after ${attempts} attempts: ${lastError}`)
@@ -151,7 +248,14 @@ async function main() {
   const directory = resolve(readInput('directory', 'SHUKKA_DIRECTORY', 'dist'))
   const createChannel = readInput('create-channel', 'SHUKKA_CREATE_CHANNEL') === 'true'
   const release = readInput('release', 'SHUKKA_RELEASE') === 'true'
-  const metadata = parseReleaseMetadata(readInput('metadata', 'SHUKKA_METADATA', '{}'))
+  const rawMetadata = readInput('metadata', 'SHUKKA_METADATA', '')
+  const metadata = rawMetadata ? parseReleaseMetadata(rawMetadata) : undefined
+  const notes = parseReleaseNotesInput({
+    notes: readInput('notes', 'SHUKKA_NOTES', ''),
+    notesFile: readInput('notes-file', 'SHUKKA_NOTES_FILE', ''),
+    notesLocale: readInput('notes-locale', 'SHUKKA_NOTES_LOCALE', 'en-US'),
+    notesJson: readInput('notes-json', 'SHUKKA_NOTES_JSON', ''),
+  })
   const kind = await detectUpdaterKind(directory, readInput('updater-kind', 'SHUKKA_UPDATER_KIND'))
 
   const files = await collectFiles(directory, kind)
@@ -176,7 +280,16 @@ async function main() {
     await putFile(target.uploadUrl, file)
   }
 
-  const result = await finalizeWithRetry(serverUrl, apiKey, { app, channel, version, uploadId: init.uploadId, release, metadata })
+  const result = await finalizeWithRetry(serverUrl, apiKey, {
+    app,
+    channel,
+    version,
+    uploadId: init.uploadId,
+    release,
+    metadata,
+    notes,
+    probeFilename: files[0].filename,
+  })
   process.stdout.write(`Published ${result.version} to ${result.channel}\n`)
 
   if (process.env.GITHUB_OUTPUT) {

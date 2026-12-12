@@ -8,6 +8,7 @@ import type {
   FinalizeInput,
   HitBucketRow,
   InsertPendingInput,
+  JsonObject,
   PendingFile,
   PendingUpload,
   Store,
@@ -394,13 +395,12 @@ export function createMysqlStore(db: Database): Store {
       await db.delete(schema.pendingUploads).where(inArray(schema.pendingUploads.id, ids))
     },
 
-    async getPendingByChannelVersion(channelId, version) {
-      const [row] = await db
+    async listPendingByChannelVersion(channelId, version) {
+      const rows = await db
         .select()
         .from(schema.pendingUploads)
         .where(and(eq(schema.pendingUploads.channelId, channelId), eq(schema.pendingUploads.version, version)))
-        .limit(1)
-      return row ? asPending(row) : null
+      return rows.map(asPending)
     },
 
     async getPendingById(id) {
@@ -429,18 +429,53 @@ export function createMysqlStore(db: Database): Store {
     },
 
     async finalize(input: FinalizeInput): Promise<StoreResult<Version>> {
+      const FINALIZE_CONFLICT = Symbol('finalize_conflict')
       try {
-        const created = await db.transaction(async (tx) => {
-          const [idRow] = await tx.insert(schema.versions).values({
-            appId: input.appId,
-            channelId: input.channelId,
-            version: input.version,
-            metadata: input.metadata,
-            createdAt: input.now,
-            releasedAt: input.release ? input.now : null,
-          }).$returningId()
-          const [version] = await tx.select().from(schema.versions).where(eq(schema.versions.id, idRow.id)).limit(1)
-          if (!version) throw new Error('Version insert returned no row')
+        const saved = await db.transaction(async (tx) => {
+          const [pending] = await tx
+            .select({ id: schema.pendingUploads.id })
+            .from(schema.pendingUploads)
+            .where(eq(schema.pendingUploads.id, input.uploadId))
+            .limit(1)
+          if (!pending) throw FINALIZE_CONFLICT
+
+          const [insertResult] = await tx
+            .insert(schema.versions)
+            .ignore()
+            .values({
+              appId: input.appId,
+              channelId: input.channelId,
+              version: input.version,
+              metadata: input.metadata ?? {},
+              createdAt: input.now,
+              releasedAt: input.release ? input.now : null,
+            })
+
+          const [row] = await tx
+            .select()
+            .from(schema.versions)
+            .where(and(eq(schema.versions.channelId, input.channelId), eq(schema.versions.version, input.version)))
+            .for('update')
+            .limit(1)
+          if (!row) throw new Error('Version insert returned no row')
+
+          let version = row
+          if (insertResult.affectedRows === 0) {
+            if (version.releasedAt !== null) throw FINALIZE_CONFLICT
+            const patch: { metadata?: JsonObject; releasedAt?: number } = {}
+            if (input.metadata !== undefined) patch.metadata = input.metadata
+            if (input.release) patch.releasedAt = input.now
+            if (Object.keys(patch).length > 0) {
+              await tx.update(schema.versions).set(patch).where(eq(schema.versions.id, version.id))
+              const [updated] = await tx
+                .select()
+                .from(schema.versions)
+                .where(eq(schema.versions.id, version.id))
+                .limit(1)
+              if (updated) version = updated
+            }
+          }
+
           await tx.insert(schema.artifacts).values(
             input.artifacts.map((file) => ({
               versionId: version.id,
@@ -450,17 +485,37 @@ export function createMysqlStore(db: Database): Store {
               kind: file.kind,
             })),
           )
+
+          if (input.notes && input.notes.length > 0) {
+            for (const note of input.notes) {
+              await tx
+                .insert(schema.releaseNotes)
+                .values({
+                  versionId: version.id,
+                  locale: note.locale,
+                  markdown: note.markdown,
+                  html: note.html,
+                  text: note.text,
+                })
+                .onDuplicateKeyUpdate({
+                  set: { markdown: note.markdown, html: note.html, text: note.text },
+                })
+            }
+          }
+
           if (input.release) {
             await tx
               .update(schema.channels)
               .set({ currentVersionId: version.id })
               .where(eq(schema.channels.id, input.channelId))
           }
+
           await tx.delete(schema.pendingUploads).where(eq(schema.pendingUploads.id, input.uploadId))
           return version
         })
-        return { ok: true, value: created }
+        return { ok: true, value: saved }
       } catch (error) {
+        if (error === FINALIZE_CONFLICT) return { ok: false, error: 'conflict' }
         return conflict(error)
       }
     },

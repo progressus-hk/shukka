@@ -341,3 +341,130 @@ describe('release metadata HTTP contract', () => {
     expect((await upload('3.0.0', { metadata: boundary })).status).toBe(200)
   })
 })
+
+const publicNotesRoute = await import('~/routes/api/v1/apps.$appSlug.channels.$channel.notes.ts')
+const { updateNotesConfig } = await import('~/server/release-notes.ts')
+
+describe('finalize release notes HTTP contract', () => {
+  let key: string
+  let appId: number
+
+  beforeEach(async () => {
+    await resetStore()
+    objects.clear()
+    await auth.initializeAdmin('correct horse battery')
+    const app = await makeApp('acme')
+    appId = app.id
+    key = await keyFor(app.id)
+  })
+
+  async function initAndFinalize(
+    version: string,
+    ymlName: string,
+    installerName: string,
+    options: Record<string, unknown> = {},
+  ) {
+    const headers = { authorization: `Bearer ${key}`, 'content-type': 'application/json' }
+    const init = await routeHandler(initRoute.Route, 'POST')({
+      request: new Request('https://shukka.test/api/v1/upload/init', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          app: 'acme',
+          channel: 'stable',
+          version,
+          files: [{ filename: ymlName }, { filename: installerName }],
+        }),
+      }),
+      params: {},
+    })
+    expect(init.status).toBe(200)
+    const pending = (await init.json()) as { uploadId: string; files: { filename: string; key: string }[] }
+    for (const file of pending.files) {
+      objects.set(
+        file.key,
+        file.filename === ymlName
+          ? `version: ${version}\nfiles:\n  - url: ${installerName}\n    sha512: abc\n    size: 6\npath: ${installerName}\nsha512: abc\n`
+          : 'binary',
+      )
+    }
+    return routeHandler(finalizeRoute.Route, 'POST')({
+      request: new Request('https://shukka.test/api/v1/upload/finalize', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ app: 'acme', uploadId: pending.uploadId, ...options }),
+      }),
+      params: {},
+    })
+  }
+
+  it('publishes multi-locale release notes atomically and merges locales across OS draft appends', async () => {
+    await updateNotesConfig(appId, { enabled: true, locales: ['en-US', 'zh-CN'], fallbackLocale: 'en-US' })
+
+    const mac = await initAndFinalize('1.0.0', 'latest-mac.yml', 'Acme-1.0.0.dmg', {
+      release: false,
+      notes: { 'en-us': '# Changelog\n- **macOS** support' },
+    })
+    expect(mac.status).toBe(200)
+
+    // Draft notes are not public yet.
+    const draftNotes = await routeHandler(publicNotesRoute.Route, 'GET')({
+      request: new Request('https://shukka.test/api/v1/apps/acme/channels/stable/notes?locale=en-US'),
+      params: { appSlug: 'acme', channel: 'stable' },
+    })
+    expect((await draftNotes.json()) as { notes: unknown[] }).toEqual({ notes: [] })
+
+    // Windows appends zh-CN notes and releases atomically.
+    const win = await initAndFinalize('1.0.0', 'latest.yml', 'Acme-1.0.0.exe', {
+      release: true,
+      notes: { 'zh-CN': '## 更新\n- 支持 **Windows**' },
+    })
+    expect(win.status).toBe(200)
+
+    const enRes = await routeHandler(publicNotesRoute.Route, 'GET')({
+      request: new Request('https://shukka.test/api/v1/apps/acme/channels/stable/notes?locale=en-US'),
+      params: { appSlug: 'acme', channel: 'stable' },
+    })
+    const enBody = (await enRes.json()) as { notes: { version: string; locale: string; html: string }[] }
+    expect(enBody.notes).toHaveLength(1)
+    expect(enBody.notes[0]).toMatchObject({ version: '1.0.0', locale: 'en-US' })
+    expect(enBody.notes[0]?.html).toContain('<strong>macOS</strong>')
+
+    const zhRes = await routeHandler(publicNotesRoute.Route, 'GET')({
+      request: new Request('https://shukka.test/api/v1/apps/acme/channels/stable/notes?locale=zh-CN'),
+      params: { appSlug: 'acme', channel: 'stable' },
+    })
+    const zhBody = (await zhRes.json()) as { notes: { version: string; locale: string; html: string }[] }
+    expect(zhBody.notes).toHaveLength(1)
+    expect(zhBody.notes[0]).toMatchObject({ version: '1.0.0', locale: 'zh-CN' })
+    expect(zhBody.notes[0]?.html).toContain('<strong>Windows</strong>')
+  })
+
+  it('rejects finalize notes when release log is disabled or payload is invalid, without creating a version', async () => {
+    // Release log is disabled by default: non-empty notes fail, empty {} is a no-op.
+    const disabled = await initAndFinalize('1.0.0', 'latest.yml', 'Acme-1.0.0.exe', {
+      release: true,
+      notes: { 'en-US': 'changelog' },
+    })
+    expect(disabled.status).toBe(400)
+    expect(await allVersions()).toHaveLength(0)
+
+    const emptyOk = await initAndFinalize('1.0.1', 'latest.yml', 'Acme-1.0.1.exe', {
+      release: true,
+      notes: {},
+    })
+    expect(emptyOk.status).toBe(200)
+
+    await updateNotesConfig(appId, { enabled: true, locales: ['en-US'], fallbackLocale: 'en-US' })
+    for (const [idx, notes] of [
+      { 'not a locale': 'hello' },
+      { 'en-us': 'a', 'en-US': 'b' },
+      { 'en-US': '   ' },
+      { 'en-US': 'a'.repeat(64 * 1024 + 1) },
+    ].entries()) {
+      const res = await initAndFinalize(`2.0.${idx}`, 'latest.yml', `Acme-2.0.${idx}.exe`, { notes })
+      expect(res.status).toBe(400)
+    }
+    expect((await allVersions()).map((v) => v.version)).toEqual(['1.0.1'])
+  })
+})
