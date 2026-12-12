@@ -1072,6 +1072,17 @@
             "type": "object",
             "additionalProperties": true,
             "description": "Custom JSON object; at most 16 KiB of compact UTF-8 JSON. Public after release."
+          },
+          "notes": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 65536
+            }
           }
         },
         "required": [
@@ -2068,7 +2079,7 @@
         ],
         "operationId": "initUpload",
         "summary": "开始上传",
-        "description": "开始一次待完成的上传。Electron 至少需要一个 `.yml`；Tauri 需要 `latest.json` 和/或制品+`.sig` 成对；Sparkle 需要 `appcast.xml` 和/或归档+`.sig`（见 spec）。",
+        "description": "为新版本开始待完成上传，或向同版本的现有草稿追加不重名文件（已发布版本返回 409）。首次创建时，Electron 至少需要一个 `.yml`；Tauri 需要 `latest.json` 和/或制品+`.sig` 成对；Sparkle 需要 `appcast.xml` 和/或归档+`.sig`（见 spec）。",
         "security": [
           {
             "apiKey": []
@@ -2105,7 +2116,7 @@
         ],
         "operationId": "finalizeUpload",
         "summary": "完成上传",
-        "description": "创建版本。默认是草稿；`release: true` 则立即上线。",
+        "description": "创建版本，或向现有草稿原子追加制品。默认是草稿；`release: true` 则立即上线。支持可选自定义 `metadata` 与按 locale 的 Markdown `notes`（需开启发布说明）。",
         "security": [
           {
             "apiKey": []

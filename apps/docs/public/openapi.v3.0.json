@@ -1020,6 +1020,14 @@
             "type": "object",
             "additionalProperties": true,
             "description": "Custom JSON object; at most 16 KiB of compact UTF-8 JSON. Public after release."
+          },
+          "notes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 65536
+            }
           }
         },
         "required": [
@@ -2015,7 +2023,7 @@
         ],
         "operationId": "initUpload",
         "summary": "Start upload",
-        "description": "Start a pending upload. Electron requires at least one `.yml`; Tauri requires `latest.json` and/or artifact+`.sig` pairs; Sparkle requires `appcast.xml` and/or archive+`.sig` (see spec).",
+        "description": "Start a pending upload for a new version or append non-overlapping files to an existing draft (released versions return 409). On initial creation, Electron requires at least one `.yml`; Tauri requires `latest.json` and/or artifact+`.sig` pairs; Sparkle requires `appcast.xml` and/or archive+`.sig` (see spec).",
         "security": [
           {
             "apiKey": []
@@ -2052,7 +2060,7 @@
         ],
         "operationId": "finalizeUpload",
         "summary": "Finalize upload",
-        "description": "Creates a version. Default is draft; `release: true` goes live.",
+        "description": "Creates a version or atomically appends files to an existing draft. Default is draft; `release: true` goes live. Accepts optional custom `metadata` and per-locale Markdown `notes` (requires Release log enabled).",
         "security": [
           {
             "apiKey": []
