@@ -57,10 +57,10 @@ Out of scope until explicitly specified: anything not yet accepted in a PRD.
 
 ### Upload API（Bearer API key）
 
-- `POST /api/v1/upload/init`：body 含 `channel`、`version`、文件清单；返回 pending upload id 与每文件 presigned PUT URL。同 channel 已存在同 version（含 draft）时拒绝。文件清单必须通过该 app adapter 的元数据要求（Electron：至少一个 `.yml`；Tauri：`latest.json` 和/或成对的制品 + `.sig`；Sparkle：`appcast.xml` 和/或成对的制品 + `sign_update` sidecar `.sig`）。
+- `POST /api/v1/upload/init`：body 含 `channel`、`version`、文件清单；返回 pending upload id 与每文件 presigned PUT URL。同 channel 已存在**已发布**的同 version 时拒绝（`conflict`）。若同 version 为 **draft**，允许向该 draft 追加不重名的文件（支持多 OS 顺序或并发矩阵上传）；请求内重复文件名、与该 draft 已有制品重名、或与该 version 其他未过期 pending upload 重名均拒绝。首次创建版本时文件清单须通过该 app adapter 的元数据要求（Electron：至少一个 `.yml`；Tauri：`latest.json` 和/或成对的制品 + `.sig`；Sparkle：`appcast.xml` 和/或成对的制品 + `sign_update` sidecar `.sig`）；向已有 draft 追加时不再重复要求，但本次上传包含的元数据文件仍须通过校验。
 - 目标 channel 不存在时默认拒绝；只有显式 `createChannel: true` 才创建，避免拼写错误静默产生新 channel。新 channel 名必须符合 channel name 规则。
-- `POST /api/v1/upload/finalize`：校验对象齐全（含声明大小）后创建版本。默认 **draft**（不改 current）。`release: true` 时同时写入 `releasedAt` 并原子切换 current。声明了 `version` 的元数据（Electron yml、Tauri `latest.json`、Sparkle `appcast.xml`）须与上传版本一致。Sparkle 的声明版本是 `sparkle:shortVersionString`（有则用之），否则 `sparkle:version`；上传的 appcast 必须恰好一个 `<item>`。`.sig` 不声明 version，不做此项校验。
-- 过期的 pending upload 在下次触达（同 app 的 init/finalize）时清除，其已写入的对象一并删除（尽力而为）。
+- `POST /api/v1/upload/finalize`：校验对象齐全（含声明大小）后创建版本，或向同 version 的现有 draft 原子追加制品（若期间该版本已被发布或出现同名制品竞争则拒绝 `conflict`）。默认 **draft**（不改 current）。`release: true` 时在同一事务写入 `releasedAt` 并原子切换 current。声明了 `version` 的元数据（Electron yml、Tauri `latest.json`、Sparkle `appcast.xml`）须与上传版本一致，且引用的制品须存在于本次上传或该 draft 已有制品中。Sparkle 的声明版本是 `sparkle:shortVersionString`（有则用之），否则 `sparkle:version`；上传的 appcast 必须恰好一个 `<item>`。`.sig` 不声明 version，不做此项校验。可选 `notes`（`{ [locale]: markdown }`，单 locale 上限 64 KiB）在非空时要求 app 已启用 release log，经 BCP-47 规范化与 Markdown 渲染后在同一事务 upsert 到该版本；未提供的 locale 保留不变。追加到已有 draft 时省略 `metadata` 保留现有值，显式传入则整份替换。
+- 过期的 pending upload 在下次触达（同 app 的 init/finalize）时清除，其已写入的对象一并删除（尽力而为）；由于同一 version 下各 pending upload 与 draft 制品文件名互斥，清理不会误删其他上传的对象。
 - API key 与 app 不匹配返回 403；key 已吊销或无效返回 401。
 
 ### App API（`/api/v1/apps/{appSlug}`）
@@ -112,12 +112,12 @@ Out of scope until explicitly specified: anything not yet accepted in a PRD.
 
 ### GitHub Action
 
-- 仓库根 `action.yml` 为 JavaScript action（`using: node24`，`main: apps/shukka/scripts/shukka-upload.mjs`），inputs：`server-url`、`api-key`、`app`、`channel`、`version`、`directory`、`create-channel`、`release`（默认 false，对应 finalize 的 draft；`true` 则立即上线）、可选 `updater-kind`；将目录内构建产物完整发布为一个版本，outputs 为 `version` 与 `channel`。不调用 bash / pwsh / cmd。
+- 仓库根 `action.yml` 为 JavaScript action（`using: node24`，`main: apps/shukka/scripts/shukka-upload.mjs`），inputs：`server-url`、`api-key`、`app`、`channel`、`version`、`directory`、`create-channel`、`release`（默认 false，对应 finalize 的 draft；`true` 则立即上线）、可选 `updater-kind`、`metadata`，以及可选 release notes 输入 `notes`、`notes-file`、`notes-locale`（默认 `en-US`）、`notes-json`；将目录内构建产物发布为新版本或追加到同 version 的现有 draft，outputs 为 `version` 与 `channel`。不调用 bash / pwsh / cmd。
 - 对外引用仍是 `uses: shukka-app/shukka@v*`。本仓库测试 `uses: ./`。根 `action.yml` 是 GitHub 入口，不是转发 stub；uploader 在 `apps/shukka/scripts/`。
 - **Kind**：`updater-kind` / `SHUKKA_UPDATER_KIND` 可覆盖；否则由目录内文件推断（`latest*.yml` → electron；`appcast.xml` 或 Sparkle 制品 + `.sig` → sparkle；`.sig` / `latest.json` / 已知 Tauri bundle 布局 → tauri）。`sdk` 无法从目录推断——目录里没有可识别布局，必须显式传 `updater-kind: sdk`（或环境变量）。服务端仍按该 app 的 `updaterKind` 校验清单。
 - **Collect**：Electron 只扫一层扁平目录（安装包、`*.blockmap`、`latest*.yml`），并跳过 `builder-debug.yml` / `builder-effective-config.yaml` 等 sidecar，不递归。SDK 为任意模式：同样只扫一层扁平目录，但收集除点文件外的全部文件，不按文件名过滤或分类。Tauri 在用户指向 `bundle/` 或已知平台子目录（`appimage` / `macos` / `nsis` / `msi` / `deb` / `rpm` / `dmg` / `updater` 等）时收集成对的 updater 制品 + `.sig` 以及可选的 `latest.json`；只递归已知 bundle 布局；跳过 `*.AppDir/`、解压树与共享库。Sparkle 只扫一层扁平目录（`appcast.xml`、zip/dmg/tar.*、匹配的 `.sig`），不递归。上传与 feed 只用 **basename**（与 S3 键 `{prefix}/{channel}/{version}/{filename}` 一致）；basename 冲突则失败。
 - **Version**：`version` / `SHUKKA_VERSION` 优先。Electron 省略时读 `latest*.yml` 的 `version:`。Tauri 省略时依次：`latest.json` 的 `version` → 从目录向上最近的 `tauri.conf.json` 的 `version` → 制品文件名中的 `_1.0.0_` 形 token；全部失败则报错并点名这些来源。不要求、不合成 `latest.json`（服务端已能从 `.sig` 对生成 feed）。Sparkle 省略时依次：`appcast.xml` 的 `sparkle:shortVersionString`（否则 `sparkle:version`）→ 制品文件名中的 `App-1.4.2.zip` 形 token；全部失败则报错并点名这些来源。SDK 没有元数据文件，省略 `version` 直接报错并点名 `version` / `SHUKKA_VERSION`。
-- **Finalize 重试**：uploader 对 finalize 的网络错误、429 与 5xx 最多重试 3 次（指数退避）；每次重试前先用绑定 key 读取该版本的 metadata 接口，已存在即视为发布成功，不会重复 finalize。4xx（如 409 / 422）不重试。init 不重试。
+- **Finalize 重试**：uploader 对 finalize 的网络错误、429 与 5xx 最多重试 3 次（指数退避）；每次重试前先用绑定 key 探测本批次制品接口（`GET .../artifacts/{filename}`，`redirect: 'manual'`，302 即已落库），避免因其他 OS 已先创建 draft 而误判成功。4xx（如 409 / 422）不重试。init 不重试。
 - `action.yml` 与仓库 workflow 必须通过 actionlint。
 - Action e2e 必须在 GitHub-hosted `windows-latest` 上跑通同一条发布路径（init → 直传 → finalize → feed → 宿主平台 electron-updater）。
 - Feed e2e：在真实 S3 兼容后端 + 已发布版本上（Linux 矩阵为 fakes3 与 JuiceFS 网关；Windows / macOS 为 MinIO 二进制），用 Electron library 拉起 `electron-updater`（generic provider）做 check + download + sha512；另用真实 Tauri 进程拉起 `tauri-plugin-updater` 做 check + download + minisign。两者都不测安装。回退 e2e（`tests/e2e/run-rollback.mjs`）连续发布两版后 `PATCH currentVersion` 指回旧已发布版本，确认 feed 与 electron-updater 看到旧版本，被切走的已发布制品仍按文件名 302。Sparkle：Linux 上断言生成的单 item appcast、enclosure 302 与 EdDSA 字节；`macos-latest` 上的 Action job 用 Sparkle.framework 做真实 `check` + download（不安装）。见 `docs/adr/electron-updater-e2e.md`、`docs/adr/tauri-updater-e2e.md`、`docs/adr/sparkle-updater-e2e.md`。
@@ -134,7 +134,7 @@ Out of scope until explicitly specified: anything not yet accepted in a PRD.
 - 一个 version 恰属于一个 channel；同 channel 内 version 字符串唯一（draft 与 released 共用此唯一性）。
 - Channel 当前版本必须是已发布版本；切换是原子的：feed 读到的要么整套旧已发布版本、要么整套新已发布版本。
 - finalize 失败、未发生、或成功但为 draft 时，channel 当前版本与 feed 输出不变。
-- 版本制品一经 finalize 不可修改，只可删除（删除会清理 S3 对象；若删的是 current 则回退到剩余最新**已发布**版本，无则清空）。`releasedAt` 一旦非空不可改回空。Release note 是挂在版本上的可变元数据，draft 与 released 都可编辑，不改变版本记录本身。
+- 已发布版本的制品不可修改，只可删除（删除会清理 S3 对象；若删的是 current 则回退到剩余最新**已发布**版本，无则清空）。Draft 版本允许通过多次上传追加不重名的制品，已上传的单个制品不可覆写。`releasedAt` 一旦非空不可改回空。Release note 是挂在版本上的可变元数据，draft 与 released 都可编辑，不改变版本记录本身。
 - Release note 的 `html` / `text` 是写时渲染产物（渲染器升级不回溯已存产物；`html` 经消毒，源文中的原始 HTML 被剥离）；随所属 version 删除级联清除。
 - 数据库中不存任何明文 secret（管理员密码存 `scheme$…` hash，API key 存 hash，S3 secret 加密）。管理员 hash 的写入 scheme 在首次 setup 锁定，此后不因环境变量改变。
 - 元数据默认在 SQLite（data directory，可用 `SHUKKA_DATA_DIR` / `SHUKKA_DB_PATH` 指定）。`SHUKKA_DB_DRIVER=postgres` 且 `SHUKKA_DB_URL` 为 Postgres URL 时改走 Postgres 适配器；`SHUKKA_DB_DRIVER=mysql` 且 URL 为 MySQL URL 时改走 MySQL 适配器。秒仍为 integer，不改成 timestamptz / datetime。未设或 `sqlite` 保持默认。Worker 不支持 `postgres` / `mysql`。S3 加密密钥默认同目录自动生成（`{data}/encryption.key`）；可用 `SHUKKA_ENCRYPTION_KEY_FILEPATH`（弃用别名 `SHUKKA_KEY_PATH`）改读路径，或用 `SHUKKA_ENCRYPTION_KEY` 直接提供 64 位 hex（32 字节）。两个新变量不能同时设；FILEPATH 与 `SHUKKA_KEY_PATH` 设成不同路径、或任一与 VALUE 同时出现，以及空值 / 非法 hex / filepath 文件不存在，均拒绝启动。默认与 filepath 模式下缺密钥文件则无法解密已存 S3 secret；value 模式下丢掉该环境变量同样无法解密。
