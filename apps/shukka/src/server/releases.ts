@@ -1,7 +1,9 @@
-import type { App } from '@shukka/store'
+import type { App, FinalizeNote } from '@shukka/store'
 import { randomToken } from '~/lib/crypto.ts'
 import { ShukkaError } from '~/lib/errors.ts'
+import { renderMarkdown } from '~/lib/markdown.ts'
 import { clearObjectCache } from '~/lib/object-cache.ts'
+import { canonicalLocale } from '~/lib/release-log.ts'
 import { store } from '~/lib/store.ts'
 import {
   deleteObjects,
@@ -14,6 +16,7 @@ import {
   type S3Settings,
 } from '~/lib/storage.ts'
 import type { ReleaseMetadata } from '~/lib/release-metadata.ts'
+import { NOTE_MARKDOWN_MAX_CHARS } from './api-schemas.ts'
 import { createChannel, getChannel, getVersion } from './channels.ts'
 import { adapterFor } from './updaters/index.ts'
 
@@ -53,6 +56,33 @@ function assertVersion(version: string): void {
   }
 }
 
+function prepareFinalizeNotes(app: App, raw?: Record<string, string>): FinalizeNote[] | undefined {
+  if (!raw) return undefined
+  const entries = Object.entries(raw)
+  if (entries.length === 0) return undefined
+  if (!app.releaseLogEnabled) {
+    throw new ShukkaError('invalid_request', 'Release log is not enabled for this app')
+  }
+  const seen = new Set<string>()
+  const notes: FinalizeNote[] = []
+  for (const [rawLocale, markdown] of entries) {
+    const locale = canonicalLocale(rawLocale)
+    if (seen.has(locale)) {
+      throw new ShukkaError('invalid_request', `Duplicate release note locale: "${locale}"`)
+    }
+    seen.add(locale)
+    if (!markdown.trim()) {
+      throw new ShukkaError('invalid_request', 'Note markdown must not be empty')
+    }
+    if (markdown.length > NOTE_MARKDOWN_MAX_CHARS) {
+      throw new ShukkaError('invalid_request', 'Note markdown exceeds the maximum length')
+    }
+    const { html, text } = renderMarkdown(markdown)
+    notes.push({ locale, markdown, html, text })
+  }
+  return notes
+}
+
 /**
  * Purges this app's expired pending uploads and best-effort deletes the
  * objects they may have written. Scoped to one app because S3 deletion
@@ -74,11 +104,14 @@ async function purgeExpiredUploads(app: App, s3: S3Settings): Promise<void> {
 export async function initUpload(app: App, input: InitInput): Promise<InitResult> {
   assertVersion(input.version)
   if (input.files.length === 0) throw new ShukkaError('invalid_request', 'At least one file is required')
-  const adapter = adapterFor(app.updaterKind)
-  if (!adapter.hasRequiredMetadata(input.files.map((file) => file.filename))) {
-    throw new ShukkaError('invalid_request', adapter.missingMetadataMessage)
+  const requestedNames = new Set<string>()
+  for (const file of input.files) {
+    assertFilename(file.filename)
+    if (requestedNames.has(file.filename)) {
+      throw new ShukkaError('invalid_request', `Duplicate artifact filename: "${file.filename}"`)
+    }
+    requestedNames.add(file.filename)
   }
-  for (const file of input.files) assertFilename(file.filename)
 
   let channel
   try {
@@ -88,11 +121,41 @@ export async function initUpload(app: App, input: InitInput): Promise<InitResult
     channel = await createChannel(app.id, input.channel)
   }
 
-  if (await store.versionExists(channel.id, input.version)) {
+  const s3 = settingsFromApp(app)
+  await purgeExpiredUploads(app, s3)
+
+  const existing = await store.getVersion(channel.id, input.version)
+  if (existing && existing.releasedAt !== null) {
     throw new ShukkaError('conflict', `Version ${input.version} already exists on channel ${channel.name}`)
   }
 
-  const s3 = settingsFromApp(app)
+  const adapter = adapterFor(app.updaterKind)
+  if (!existing && !adapter.hasRequiredMetadata(input.files.map((file) => file.filename))) {
+    throw new ShukkaError('invalid_request', adapter.missingMetadataMessage)
+  }
+
+  if (existing) {
+    const existingArtifacts = await store.listArtifacts(existing.id)
+    const existingNames = new Set(existingArtifacts.map((entry) => entry.filename))
+    const collision = input.files.find((file) => existingNames.has(file.filename))
+    if (collision) {
+      throw new ShukkaError(
+        'conflict',
+        `Artifact "${collision.filename}" already exists on draft version ${input.version}`,
+      )
+    }
+  }
+
+  const activePending = await store.listPendingByChannelVersion(channel.id, input.version)
+  const pendingNames = new Set(activePending.flatMap((row) => row.files.map((file) => file.filename)))
+  const pendingCollision = input.files.find((file) => pendingNames.has(file.filename))
+  if (pendingCollision) {
+    throw new ShukkaError(
+      'conflict',
+      `Version ${input.version} already has a pending upload for "${pendingCollision.filename}"`,
+    )
+  }
+
   const pendingFiles: PendingFile[] = input.files.map((file) => ({
     filename: file.filename,
     s3Key: objectKey(s3, channel.name, input.version, file.filename),
@@ -101,11 +164,6 @@ export async function initUpload(app: App, input: InitInput): Promise<InitResult
 
   const uploadId = randomToken(16)
   const expiresAt = nowSeconds() + PENDING_TTL_SECONDS
-  await purgeExpiredUploads(app, s3)
-
-  if (await store.getPendingByChannelVersion(channel.id, input.version)) {
-    throw new ShukkaError('conflict', `Version ${input.version} already has a pending upload`)
-  }
 
   const inserted = await store.insertPending({
     id: uploadId,
@@ -140,8 +198,10 @@ export type FinalizeResult = {
 export async function finalizeUpload(
   app: App,
   uploadId: string,
-  options: { release?: boolean; metadata?: ReleaseMetadata } = {},
+  options: { release?: boolean; metadata?: ReleaseMetadata; notes?: Record<string, string> } = {},
 ): Promise<FinalizeResult> {
+  const preparedNotes = prepareFinalizeNotes(app, options.notes)
+
   const pending = await store.getPendingById(uploadId)
   if (!pending) throw new ShukkaError('not_found', 'Upload not found or already finalized')
   if (pending.appId !== app.id) throw new ShukkaError('forbidden', 'Upload belongs to another app')
@@ -152,6 +212,12 @@ export async function finalizeUpload(
 
   const channel = await store.getChannelById(pending.channelId)
   if (!channel) throw new ShukkaError('not_found', 'Channel was deleted during upload')
+
+  const existing = await store.getVersion(channel.id, pending.version)
+  if (existing && existing.releasedAt !== null) {
+    throw new ShukkaError('conflict', 'Version already exists')
+  }
+  const existingArtifacts = existing ? await store.listArtifacts(existing.id) : []
 
   const s3 = settingsFromApp(app)
   const files = pending.files
@@ -174,8 +240,11 @@ export async function finalizeUpload(
   )
 
   // Metadata that declares a version must agree with the upload, and may only
-  // reference files that were actually uploaded (otherwise clients 404).
-  const uploaded = new Set(verified.map((file) => file.filename))
+  // reference files present on this version (already on the draft or uploaded now).
+  const available = new Set([
+    ...existingArtifacts.map((entry) => entry.filename),
+    ...verified.map((file) => file.filename),
+  ])
   for (const file of verified.filter((entry) => entry.kind === 'metadata')) {
     if (file.size > MAX_METADATA_BYTES) {
       throw new ShukkaError('metadata_error', `${file.filename} exceeds the metadata size limit`)
@@ -187,19 +256,20 @@ export async function finalizeUpload(
         `${file.filename} declares version ${metadata.version} but the upload declares ${pending.version}`,
       )
     }
-    const missing = metadata.referenced.filter((name) => !uploaded.has(name))
+    const missing = metadata.referenced.filter((name) => !available.has(name))
     if (missing.length > 0) {
       throw new ShukkaError('metadata_error', `${file.filename} references files that were not uploaded`, missing)
     }
   }
 
   const release = options.release === true
-  const created = await store.finalize({
+  const saved = await store.finalize({
     uploadId,
     appId: app.id,
     channelId: channel.id,
     version: pending.version,
-    metadata: options.metadata ?? {},
+    metadata: options.metadata,
+    notes: preparedNotes,
     artifacts: verified.map((file) => ({
       filename: file.filename,
       s3Key: file.s3Key,
@@ -209,13 +279,20 @@ export async function finalizeUpload(
     release,
     now: nowSeconds(),
   })
-  if (!created.ok) throw new ShukkaError('conflict', 'Version already exists')
+  if (!saved.ok) {
+    const latest = await store.getVersion(channel.id, pending.version)
+    if (latest && latest.releasedAt !== null) {
+      throw new ShukkaError('conflict', 'Version already exists')
+    }
+    throw new ShukkaError('conflict', 'Artifact filename already exists on draft version')
+  }
 
+  const allArtifacts = await store.listArtifacts(saved.value.id)
   return {
-    versionId: created.value.id,
-    version: created.value.version,
+    versionId: saved.value.id,
+    version: saved.value.version,
     channel: channel.name,
-    artifacts: verified.map((file) => ({ filename: file.filename, size: file.size, kind: file.kind })),
+    artifacts: allArtifacts.map((file) => ({ filename: file.filename, size: file.size, kind: file.kind })),
   }
 }
 

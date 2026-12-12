@@ -317,4 +317,34 @@ describe('tauri upload and feed', () => {
     }
     await expect(finalizeUpload(app, init.uploadId)).rejects.toThrow(/declares version/)
   })
+
+  it('merges sequential macOS, Windows, and Linux uploads into one Tauri draft and serves all platforms once released', async () => {
+    const app = await createApp({ ...baseInput, updaterKind: 'tauri' })
+
+    const batches = [
+      { files: ['App_2.0.0_aarch64.app.tar.gz', 'App_2.0.0_aarch64.app.tar.gz.sig'], sig: 'MAC_SIG', release: false },
+      { files: ['App_2.0.0_x64_en-US.msi', 'App_2.0.0_x64_en-US.msi.sig'], sig: 'WIN_SIG', release: false },
+      { files: ['App_2.0.0_amd64.AppImage', 'App_2.0.0_amd64.AppImage.sig'], sig: 'LINUX_SIG', release: true },
+    ]
+
+    for (const batch of batches) {
+      const init = await initUpload(app, {
+        channel: 'stable',
+        version: '2.0.0',
+        files: batch.files.map((filename) => ({ filename })),
+      })
+      for (const file of init.files) {
+        objects.set(file.key, file.filename.endsWith('.sig') ? batch.sig : 'binary')
+      }
+      await finalizeUpload(app, init.uploadId, { release: batch.release })
+    }
+
+    const feed = await resolveFeedRequest('acme', 'stable', 'latest.json', ORIGIN)
+    const body = JSON.parse((feed as { body: string }).body)
+    expect(body.version).toBe('2.0.0')
+    expect(Object.keys(body.platforms).sort()).toEqual(['darwin-aarch64', 'linux-x86_64', 'windows-x86_64'])
+    expect(body.platforms['darwin-aarch64'].signature).toBe('MAC_SIG')
+    expect(body.platforms['windows-x86_64'].signature).toBe('WIN_SIG')
+    expect(body.platforms['linux-x86_64'].signature).toBe('LINUX_SIG')
+  })
 })

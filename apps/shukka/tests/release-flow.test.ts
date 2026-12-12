@@ -231,7 +231,7 @@ describe('release flow', () => {
     ).rejects.toMatchObject({
       name: 'ShukkaError',
       code: 'conflict',
-      message: 'Version 1.0.1 already has a pending upload',
+      message: 'Version 1.0.1 already has a pending upload for "latest.yml"',
     })
   })
 
@@ -333,7 +333,7 @@ describe('release flow', () => {
     }
   })
 
-  it('maps a unique version insert during finalize to conflict', async () => {
+  it('maps a concurrently released version during finalize to conflict', async () => {
     const app = await createApp(appInput)
     const init = await initUpload(app, {
       channel: 'stable',
@@ -343,11 +343,13 @@ describe('release flow', () => {
     objects.set(init.files[0].key, metadataFor('1.0.1', 'Acme-Setup-1.0.1.exe'))
     objects.set(init.files[1].key, 'binary')
     const channel = await getChannel(app.id, 'stable')
+    const now = Math.floor(Date.now() / 1000)
     await store.insertVersion({
       appId: app.id,
       channelId: channel.id,
       version: '1.0.1',
-      createdAt: Math.floor(Date.now() / 1000),
+      createdAt: now,
+      releasedAt: now,
     })
 
     await expect(finalizeUpload(app, init.uploadId)).rejects.toMatchObject({
@@ -355,6 +357,149 @@ describe('release flow', () => {
       code: 'conflict',
       message: 'Version already exists',
     })
+  })
+
+  it('allows sequential macOS then Windows uploads into one draft version and releases all artifacts atomically', async () => {
+    const app = await createApp(appInput)
+
+    const macInit = await initUpload(app, {
+      channel: 'stable',
+      version: '1.2.0',
+      files: [{ filename: 'latest-mac.yml' }, { filename: 'Acme-1.2.0-arm64.dmg' }],
+    })
+    objects.set(macInit.files[0].key, metadataFor('1.2.0', 'Acme-1.2.0-arm64.dmg'))
+    objects.set(macInit.files[1].key, 'mac-binary')
+    const macResult = await finalizeUpload(app, macInit.uploadId, {
+      release: false,
+      metadata: { commit: 'abc123' },
+    })
+    expect(macResult.artifacts.map((a) => a.filename)).toEqual(['Acme-1.2.0-arm64.dmg', 'latest-mac.yml'])
+
+    // Still a draft: feed stays 404.
+    await expect(resolveFeedRequest('acme', 'stable', 'latest-mac.yml', ORIGIN)).rejects.toThrow(/no published version/)
+
+    // Windows uploads into the same draft and releases it.
+    const winInit = await initUpload(app, {
+      channel: 'stable',
+      version: '1.2.0',
+      files: [{ filename: 'latest.yml' }, { filename: 'Acme-Setup-1.2.0.exe' }],
+    })
+    objects.set(winInit.files[0].key, metadataFor('1.2.0', 'Acme-Setup-1.2.0.exe'))
+    objects.set(winInit.files[1].key, 'win-binary')
+    const winResult = await finalizeUpload(app, winInit.uploadId, { release: true })
+    expect(winResult.versionId).toBe(macResult.versionId)
+    expect(winResult.artifacts.map((a) => a.filename)).toEqual([
+      'Acme-1.2.0-arm64.dmg',
+      'Acme-Setup-1.2.0.exe',
+      'latest-mac.yml',
+      'latest.yml',
+    ])
+
+    // Preserved custom metadata set by macOS when Windows omitted metadata.
+    const stored = await store.getVersionById(winResult.versionId)
+    expect(stored?.metadata).toEqual({ commit: 'abc123' })
+    expect(stored?.releasedAt).not.toBeNull()
+
+    // Both OS feeds and installers now resolve.
+    const macFeed = await resolveFeedRequest('acme', 'stable', 'latest-mac.yml', ORIGIN)
+    expect((macFeed as { body: string }).body).toContain('Acme-1.2.0-arm64.dmg')
+    const winFeed = await resolveFeedRequest('acme', 'stable', 'latest.yml', ORIGIN)
+    expect((winFeed as { body: string }).body).toContain('Acme-Setup-1.2.0.exe')
+    await expect(resolveFeedRequest('acme', 'stable', 'Acme-1.2.0-arm64.dmg', ORIGIN)).resolves.toMatchObject({ kind: 'redirect' })
+    await expect(resolveFeedRequest('acme', 'stable', 'Acme-Setup-1.2.0.exe', ORIGIN)).resolves.toMatchObject({ kind: 'redirect' })
+
+    // Once released, uploading another OS variant to the same version is rejected.
+    await expect(
+      initUpload(app, {
+        channel: 'stable',
+        version: '1.2.0',
+        files: [{ filename: 'latest-linux.yml' }, { filename: 'Acme-1.2.0.AppImage' }],
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+  })
+
+  it('allows concurrent matrix init and finalize for disjoint OS files and keeps expired cleanup isolated', async () => {
+    const app = await createApp(appInput)
+
+    const [macInit, winInit, linuxInit] = await Promise.all([
+      initUpload(app, {
+        channel: 'stable',
+        version: '1.3.0',
+        files: [{ filename: 'latest-mac.yml' }, { filename: 'Acme-1.3.0.dmg' }],
+      }),
+      initUpload(app, {
+        channel: 'stable',
+        version: '1.3.0',
+        files: [{ filename: 'latest.yml' }, { filename: 'Acme-1.3.0.exe' }],
+      }),
+      initUpload(app, {
+        channel: 'stable',
+        version: '1.3.0',
+        files: [{ filename: 'latest-linux.yml' }, { filename: 'Acme-1.3.0.AppImage' }],
+      }),
+    ])
+
+    objects.set(macInit.files[0].key, metadataFor('1.3.0', 'Acme-1.3.0.dmg'))
+    objects.set(macInit.files[1].key, 'mac')
+    objects.set(winInit.files[0].key, metadataFor('1.3.0', 'Acme-1.3.0.exe'))
+    objects.set(winInit.files[1].key, 'win')
+    objects.set(linuxInit.files[0].key, metadataFor('1.3.0', 'Acme-1.3.0.AppImage'))
+    objects.set(linuxInit.files[1].key, 'linux')
+
+    // Expire linux pending upload before finalizing mac + win.
+    await store.setPendingExpiresAt(linuxInit.uploadId, 1)
+
+    const macRes = await finalizeUpload(app, macInit.uploadId)
+    const winRes = await finalizeUpload(app, winInit.uploadId)
+    expect(winRes.versionId).toBe(macRes.versionId)
+
+    // Trigger expired cleanup via another init; linux objects are purged while mac + win remain untouched.
+    await expect(finalizeUpload(app, linuxInit.uploadId)).rejects.toThrow(/expired/)
+    expect(objects.has(linuxInit.files[0].key)).toBe(false)
+    expect(objects.has(macInit.files[0].key)).toBe(true)
+    expect(objects.has(winInit.files[0].key)).toBe(true)
+  })
+
+  it('rejects duplicate filenames within an init or colliding with existing draft artifacts', async () => {
+    const app = await createApp(appInput)
+
+    await expect(
+      initUpload(app, {
+        channel: 'stable',
+        version: '1.4.0',
+        files: [{ filename: 'latest.yml' }, { filename: 'latest.yml' }],
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_request' })
+
+    const first = await initUpload(app, {
+      channel: 'stable',
+      version: '1.4.0',
+      files: [{ filename: 'latest-mac.yml' }, { filename: 'Acme-1.4.0.dmg' }],
+    })
+    objects.set(first.files[0].key, metadataFor('1.4.0', 'Acme-1.4.0.dmg'))
+    objects.set(first.files[1].key, 'mac')
+    await finalizeUpload(app, first.uploadId)
+
+    await expect(
+      initUpload(app, {
+        channel: 'stable',
+        version: '1.4.0',
+        files: [{ filename: 'latest-mac.yml' }, { filename: 'Acme-1.4.0-x64.dmg' }],
+      }),
+    ).rejects.toMatchObject({
+      code: 'conflict',
+      message: 'Artifact "latest-mac.yml" already exists on draft version 1.4.0',
+    })
+
+    // Appending a non-metadata extra installer to an existing draft is allowed.
+    const extra = await initUpload(app, {
+      channel: 'stable',
+      version: '1.4.0',
+      files: [{ filename: 'Acme-1.4.0-portable.zip' }],
+    })
+    objects.set(extra.files[0].key, 'zip')
+    const appended = await finalizeUpload(app, extra.uploadId)
+    expect(appended.artifacts.map((a) => a.filename)).toContain('Acme-1.4.0-portable.zip')
   })
 
   it('keeps the version row when storage delete fails', async () => {
