@@ -201,6 +201,16 @@ export const publicNotesResponseSchema = z.object({
 
 export const notesConfigResponseSchema = z.object({ releaseLog: notesConfigSchema })
 
+export const noteMediaSchema = z.object({
+  filename: z.string(),
+  kind: z.enum(['image', 'video']),
+  contentType: z.string(),
+  size: z.number().int().nonnegative(),
+  url: z.string(),
+})
+
+export const noteMediaUploadedResponseSchema = z.object({ media: noteMediaSchema })
+
 export const uploadInitResponseSchema = z.object({
   uploadId: z.string(),
   expiresAt: unixSeconds,

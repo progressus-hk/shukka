@@ -217,6 +217,8 @@ const EXPECTED_OPERATION_IDS: Record<string, string> = {
   'GET /api/v1/apps/{appSlug}/channels/{channel}/notes': 'listPublicNotes',
   'GET /api/v1/apps/{appSlug}/channels/{channel}/release': 'getChannelRelease',
   'PUT /api/v1/apps/{appSlug}/notes-config': 'saveNotesConfig',
+  'POST /api/v1/apps/{appSlug}/notes-media': 'uploadNoteMedia',
+  'GET /api/v1/apps/{appSlug}/notes-media/{filename}': 'getNoteMedia',
   'POST /api/v1/upload/init': 'initUpload',
   'POST /api/v1/upload/finalize': 'finalizeUpload',
   'GET /api/update/{appSlug}/{channel}': 'getChannelFeed',

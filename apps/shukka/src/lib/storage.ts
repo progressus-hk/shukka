@@ -83,6 +83,12 @@ export function objectKey(s3: S3Settings, channel: string, version: string, file
   return [prefix, channel, version, filename].filter(Boolean).join('/')
 }
 
+/** Object key layout for release-note media: `{prefix}/.notes-media/{filename}`. */
+export function notesMediaKey(s3: S3Settings, filename: string): string {
+  const prefix = s3.prefix.replace(/^\/+|\/+$/g, '')
+  return [prefix, '.notes-media', filename].filter(Boolean).join('/')
+}
+
 const UPLOAD_URL_TTL = 60 * 60
 const DOWNLOAD_URL_TTL = 60 * 60
 
@@ -115,6 +121,28 @@ export function isS3NotFound(error: unknown): boolean {
 
 async function signedFetch(s3: S3Settings, key: string, init?: RequestInit): Promise<Response> {
   return aws(s3).fetch(s3ObjectUrl(s3, key), init)
+}
+
+export async function putObject(
+  s3: S3Settings,
+  key: string,
+  body: Uint8Array,
+  contentType: string,
+): Promise<void> {
+  try {
+    const result = await signedFetch(s3, key, {
+      method: 'PUT',
+      body: body as BodyInit,
+      headers: {
+        'content-type': contentType,
+        'content-length': String(body.byteLength),
+      },
+    })
+    if (!result.ok) throw new Error(`putObject ${result.status}`)
+  } catch (error) {
+    console.error(`putObject failed for ${key}:`, error)
+    throw new ShukkaError('storage_error', 'Failed to upload media to storage')
+  }
 }
 
 export async function headObject(s3: S3Settings, key: string): Promise<{ size: number } | null> {

@@ -24,6 +24,7 @@ import {
   errorSchema,
   notesConfigResponseSchema,
   notesConfigSchema,
+  noteMediaUploadedResponseSchema,
   okResponseSchema,
   publicNotesResponseSchema,
   savedNoteResponseSchema,
@@ -90,6 +91,7 @@ const schemas = {
   UpsertNoteRequest: jsonSchema(upsertNoteBodySchema, 'input'),
   NotesConfigResponse: jsonSchema(notesConfigResponseSchema),
   SaveNotesConfigRequest: jsonSchema(notesConfigSchema, 'input'),
+  NoteMediaUploaded: jsonSchema(noteMediaUploadedResponseSchema),
 
   ReleaseMetadata: jsonSchema(releaseMetadataResponseSchema),
   ReplaceReleaseMetadataRequest: jsonSchema(releaseMetadataBodySchema, 'input'),
@@ -339,6 +341,43 @@ export function openApiDocument(origin: string, locale: OpenApiLocale = 'en') {
           parameters: [slugParam],
           requestBody: jsonBody(ref('SaveNotesConfigRequest')),
           responses: { '200': jsonResponse(t.responses.savedConfig, ref('NotesConfigResponse')) },
+        },
+      },
+      '/api/v1/apps/{appSlug}/notes-media': {
+        post: {
+          tags: [t.tags.notes.name],
+          ...operation(t, 'uploadNoteMedia'),
+          parameters: [slugParam],
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['file'],
+                  properties: {
+                    file: { type: 'string', format: 'binary' },
+                  },
+                },
+              },
+            },
+          },
+          responses: { '201': jsonResponse(t.responses.uploadedMedia, ref('NoteMediaUploaded')) },
+        },
+      },
+      '/api/v1/apps/{appSlug}/notes-media/{filename}': {
+        get: {
+          tags: [t.tags.notes.name],
+          ...operation(t, 'getNoteMedia'),
+          security: [],
+          parameters: [
+            slugParam,
+            { name: 'filename', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          responses: {
+            '302': { description: t.responses.redirectToStorage },
+            '404': { description: t.responses.mediaMissing, content: errorContent },
+          },
         },
       },
       '/api/v1/upload/init': {
