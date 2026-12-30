@@ -231,6 +231,11 @@ export const zh = {
     versionMissing: '版本不存在。',
     notEnabled: '此应用未启用发布日志。',
     openSettings: '打开设置',
+    uploadMedia: '上传图片 / 视频',
+    uploadingMedia: '上传中…',
+    writeTab: '编辑',
+    previewTab: '预览',
+    previewEmpty: '暂无预览内容。',
   },
   apiKeys: {
     title: 'API key',

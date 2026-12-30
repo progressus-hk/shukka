@@ -38,6 +38,8 @@ export const en = {
     savedNote: 'Saved note',
     publicNotes: 'Public notes',
     savedConfig: 'Saved config',
+    uploadedMedia: 'Uploaded media metadata and public URL',
+    mediaMissing: 'Media not found or release log disabled',
     uploadInit: 'uploadId and presigned PUT URLs',
     versionCreated: 'Version created',
     releaseMetadata: 'Version and custom metadata',
@@ -101,6 +103,15 @@ export const en = {
       summary: 'Save notes config',
       description: 'Saves release-log config without an S3 probe.',
     },
+    uploadNoteMedia: {
+      summary: 'Upload note media',
+      description:
+        'Upload an image (PNG, JPEG, GIF, WebP, AVIF; max 15 MiB) or video (MP4, WebM, MOV, M4V, OGG; max 50 MiB) as multipart `file` for use in release notes. Requires Release log enabled.',
+    },
+    getNoteMedia: {
+      summary: 'Get note media',
+      description: 'Public 302 redirect to presigned S3 GET for an uploaded release-note image or video.',
+    },
     initUpload: {
       summary: 'Start upload',
       description:
@@ -158,6 +169,8 @@ export const zh = {
     savedNote: '已保存的 note',
     publicNotes: '公开 notes',
     savedConfig: '已保存的配置',
+    uploadedMedia: '已上传的媒体元数据与公开 URL',
+    mediaMissing: '媒体不存在或未开启发布说明',
     uploadInit: 'uploadId 与预签名 PUT URL',
     versionCreated: '已创建的版本',
     releaseMetadata: '版本及自定义 metadata',
@@ -220,6 +233,15 @@ export const zh = {
     saveNotesConfig: {
       summary: '保存 notes 配置',
       description: '保存 release-log 配置，不探测 S3。',
+    },
+    uploadNoteMedia: {
+      summary: '上传发布说明媒体',
+      description:
+        '以 multipart `file` 上传图片（PNG、JPEG、GIF、WebP、AVIF，最大 15 MiB）或视频（MP4、WebM、MOV、M4V、OGG，最大 50 MiB），用于发布说明。需先开启发布说明。',
+    },
+    getNoteMedia: {
+      summary: '读取发布说明媒体',
+      description: '公开 302 重定向到已上传发布说明图片或视频的 S3 预签名 GET 地址。',
     },
     initUpload: {
       summary: '开始上传',

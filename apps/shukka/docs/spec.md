@@ -46,6 +46,9 @@ Out of scope until explicitly specified: anything not yet accepted in a PRD.
 
 - `GET /api/v1/apps/{appSlug}/channels/{channel}/notes?from&to&locale` 返回该 channel 内**已发布**版本按 `releasedAt` 排序的版本段 notes：`from` / `to` 为版本字符串，`from` 含、`to` 不含；`from` 为空时返回最新 10 个带 note 的已发布版本。Draft 不出现。
 - 响应为 `{ notes: [{ version, releasedAt, locale, markdown, html, text }] }`；每个版本的 note 按 locale fallback chain 解析到单一 locale，链穷尽则该版本省略 note。
+- Markdown 媒体语法 `![caption](url)` 支持图片与视频：指向视频扩展名（`.mp4` / `.webm` / `.mov` / `.m4v` / `.ogv` / `.ogg`）的链接在写时渲染为经消毒的 `<video controls playsinline preload="metadata">`，其余图片渲染为经消毒的 `<img>`；仅允许 `http:` / `https:` 与相对 URL，原始 HTML 仍被剥离。
+- `POST /api/v1/apps/{appSlug}/notes-media`（session 或绑定 app 的 API key，需 app 已启用 release log）：接收 `multipart/form-data`（字段 `file`），白名单校验光栅图片（`png`/`jpg`/`gif`/`webp`/`avif`，最大 15 MiB，禁止 SVG）或视频（`mp4`/`webm`/`mov`/`m4v`/`ogv`/`ogg`，最大 50 MiB），写入该 app S3 的 `{prefix}/.notes-media/{24hex}.{ext}` 并返回 `201 { media: { filename, kind, contentType, size, url } }`。
+- `GET /api/v1/apps/{appSlug}/notes-media/{filename}`（无鉴权，与 feed/notes 同一信任模型）：校验文件名格式、app 已启用 release log 且对象存在后，302 到短时效 S3 预签名 GET URL（原生支持 `<video>` Range 拖动）；缺失或未启用返回 404。
 - 与 feed 同一信任模型：无鉴权；错误响应同一信封 `{ error, message }`。App 未启用 release log 时不返回数据。
 
 ### Channel release manifest（无鉴权）

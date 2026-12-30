@@ -1,5 +1,5 @@
 import './setup-db.ts'
-import { resetApps } from './store-reset.ts'
+import { resetStore } from './store-reset.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** In-memory stand-in for S3, same harness as hits.test.ts. */
@@ -86,7 +86,7 @@ function routeHandler(route: unknown, method: string) {
 }
 
 beforeEach(async () => {
-  await resetApps()
+  await resetStore()
   objects.clear()
 })
 

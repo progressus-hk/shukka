@@ -839,6 +839,49 @@
           "fallbackLocale"
         ]
       },
+      "NoteMediaUploaded": {
+        "type": "object",
+        "properties": {
+          "media": {
+            "type": "object",
+            "properties": {
+              "filename": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video"
+                ]
+              },
+              "contentType": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "filename",
+              "kind",
+              "contentType",
+              "size",
+              "url"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "media"
+        ],
+        "additionalProperties": false
+      },
       "ReleaseMetadata": {
         "type": "object",
         "properties": {
@@ -2009,6 +2052,101 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NotesConfigResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{appSlug}/notes-media": {
+      "post": {
+        "tags": [
+          "Notes"
+        ],
+        "operationId": "uploadNoteMedia",
+        "summary": "Upload note media",
+        "description": "Upload an image (PNG, JPEG, GIF, WebP, AVIF; max 15 MiB) or video (MP4, WebM, MOV, M4V, OGG; max 50 MiB) as multipart `file` for use in release notes. Requires Release log enabled.",
+        "parameters": [
+          {
+            "name": "appSlug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Uploaded media metadata and public URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteMediaUploaded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{appSlug}/notes-media/{filename}": {
+      "get": {
+        "tags": [
+          "Notes"
+        ],
+        "operationId": "getNoteMedia",
+        "summary": "Get note media",
+        "description": "Public 302 redirect to presigned S3 GET for an uploaded release-note image or video.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "appSlug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to storage"
+          },
+          "404": {
+            "description": "Media not found or release log disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
