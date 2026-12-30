@@ -1,6 +1,7 @@
 import { mutationOptions, queryOptions } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
 import { api } from '~/lib/api.ts'
+import type { NoteMediaInfo } from '~/lib/note-media.ts'
 import type { NoteContent, NotesConfig } from '~/lib/release-log.ts'
 import { apiGet } from './apps.ts'
 import { appKeys } from './keys.ts'
@@ -23,6 +24,17 @@ type MutationParams<TData, TVariables> = {
 function notesPath(slug: string, channel: string, version: string, locale?: string) {
   const base = `/api/v1/apps/${encodeURIComponent(slug)}/channels/${encodeURIComponent(channel)}/versions/${encodeURIComponent(version)}/notes`
   return locale ? `${base}/${encodeURIComponent(locale)}` : base
+}
+
+/** Uploads an image or video for release notes and returns its public Shukka URL. */
+export async function uploadNoteMediaRequest(slug: string, file: File): Promise<NoteMediaInfo> {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  const { media } = await api.upload<{ media: NoteMediaInfo }>(
+    `/api/v1/apps/${encodeURIComponent(slug)}/notes-media`,
+    form,
+  )
+  return media
 }
 
 /** The notes page's read model; fetched when the editor opens. */

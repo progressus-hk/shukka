@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { FileText } from 'lucide-react'
+import { FileText, ImagePlus } from 'lucide-react'
 import { useQueryState } from 'nuqs'
-import { useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { Confirm } from '~/components/confirm.tsx'
 import { PageHeader } from '~/components/page-header.tsx'
 import { Button } from '~/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '~/components/ui/select'
@@ -12,11 +13,13 @@ import { NotesEditor } from '~/features/apps/notes-editor.tsx'
 import { appDetailQueryOptions, primeAppDetailQuery } from '~/features/apps/requests/apps.ts'
 import {
   deleteNoteMutationOptions,
+  uploadNoteMediaRequest,
   upsertNoteMutationOptions,
   versionNotesQueryOptions,
 } from '~/features/apps/requests/notes.ts'
-import { Confirm } from '~/components/confirm.tsx'
 import { translateError, useFormatters, useT } from '~/lib/i18n/index.ts'
+import { renderMarkdown } from '~/lib/markdown.ts'
+import { ACCEPT_NOTE_MEDIA, defaultMediaCaption } from '~/lib/note-media.ts'
 
 export const Route = createFileRoute('/_panel/apps/$appSlug_/notes/$version')({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -36,13 +39,13 @@ export const Route = createFileRoute('/_panel/apps/$appSlug_/notes/$version')({
 })
 
 /**
- * Dedicated per-version notes editor (ADR: release-log) — a full page instead
- * of a dialog so writing long-form notes has room. Edits save manually per
- * locale via the save button (success is toasted, failures stay inline and
- * the draft is kept); unsaved drafts survive locale switches. Locale switches
- * via URL; the editor remounts per locale (Crepe has no setMarkdown).
- * Clearing the editor never deletes the stored note — the delete button does
- * that explicitly.
+ * Dedicated per-version notes editor (ADR: release-log, changelog-media) — a
+ * full page instead of a dialog so writing long-form notes has room. Edits
+ * save manually per locale via the save button (success is toasted, failures
+ * stay inline and the draft is kept); unsaved drafts survive locale switches.
+ * Locale switches via URL; the editor remounts per locale (Crepe has no
+ * setMarkdown). Clearing the editor never deletes the stored note — the delete
+ * button does that explicitly.
  */
 function VersionNotesPage() {
   const { appSlug, version: versionString } = Route.useParams()
@@ -60,6 +63,10 @@ function VersionNotesPage() {
   const [localeParam, setLocaleParam] = useQueryState('locale')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
+  const [mode, setMode] = useState<'write' | 'preview'>('write')
+  const [uploadingMedia, setUploadingMedia] = useState(false)
+  const [editorNonce, setEditorNonce] = useState(0)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const upsertNote = useMutation(upsertNoteMutationOptions({ slug: appSlug, queryClient }))
   const deleteNote = useMutation(deleteNoteMutationOptions({ slug: appSlug, queryClient }))
@@ -68,6 +75,23 @@ function VersionNotesPage() {
     .filter((entry) => !channel || entry.name === channel)
     .flatMap((entry) => entry.versions)
     .find((entry) => entry.version === versionString)
+
+  const configured = data?.app.releaseLogLocales ?? []
+  const extras = (notes ?? []).map((note) => note.locale).filter((tag) => !configured.includes(tag))
+  const locales = [...configured, ...extras]
+  const fallback = locales.includes(data?.app.releaseLogFallbackLocale ?? '')
+    ? (data?.app.releaseLogFallbackLocale ?? '')
+    : (locales[0] ?? data?.app.releaseLogFallbackLocale ?? 'en-US')
+  const locale = localeParam && locales.includes(localeParam) ? localeParam : fallback
+
+  const existing = notes?.find((note) => note.locale === locale)
+  const markdown = drafts[locale] ?? existing?.markdown ?? ''
+  const dirty = drafts[locale] !== undefined && drafts[locale] !== (existing?.markdown ?? '')
+
+  const previewHtml = useMemo(
+    () => (mode === 'preview' && markdown.trim() ? renderMarkdown(markdown).html : ''),
+    [mode, markdown],
+  )
 
   if (!data || !version || !channel) {
     return (
@@ -91,18 +115,6 @@ function VersionNotesPage() {
     )
   }
 
-  const configured = data.app.releaseLogLocales
-  const extras = (notes ?? []).map((note) => note.locale).filter((tag) => !configured.includes(tag))
-  const locales = [...configured, ...extras]
-  const fallback = locales.includes(data.app.releaseLogFallbackLocale)
-    ? data.app.releaseLogFallbackLocale
-    : (locales[0] ?? data.app.releaseLogFallbackLocale)
-  const locale = localeParam && locales.includes(localeParam) ? localeParam : fallback
-
-  const existing = notes?.find((note) => note.locale === locale)
-  const markdown = drafts[locale] ?? existing?.markdown ?? ''
-  const dirty = drafts[locale] !== undefined && drafts[locale] !== (existing?.markdown ?? '')
-
   function edit(value: string) {
     setDrafts((prev) => ({ ...prev, [locale]: value }))
     setError(null)
@@ -110,6 +122,36 @@ function VersionNotesPage() {
 
   function switchLocale(tag: string) {
     void setLocaleParam(tag)
+  }
+
+  async function uploadInlineMedia(file: File): Promise<string> {
+    setError(null)
+    try {
+      const media = await uploadNoteMediaRequest(appSlug, file)
+      return media.url
+    } catch (cause) {
+      setError(translateError(t, cause, t.common.requestFailed))
+      throw cause
+    }
+  }
+
+  async function handleFileSelect(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setError(null)
+    setUploadingMedia(true)
+    try {
+      const media = await uploadNoteMediaRequest(appSlug, file)
+      const snippet = `![${defaultMediaCaption(file.name)}](${media.url})`
+      const prefix = markdown.trim().length > 0 ? `${markdown.replace(/\s+$/, '')}\n\n` : ''
+      setDrafts((prev) => ({ ...prev, [locale]: `${prefix}${snippet}\n` }))
+      setEditorNonce((count) => count + 1)
+    } catch (cause) {
+      setError(translateError(t, cause, t.common.requestFailed))
+    } finally {
+      setUploadingMedia(false)
+    }
   }
 
   async function save() {
@@ -153,35 +195,75 @@ function VersionNotesPage() {
       />
 
       <section className="max-w-3xl">
-        <div className="flex">
-          {locales.length <= 2 ? (
-            <Tabs value={locale} onValueChange={switchLocale}>
-              <TabsList aria-label={t.releaseLog.noteLocale}>
-                {locales.map((tag) => (
-                  <TabsTrigger key={tag} value={tag}>
-                    {format.localeName(tag)}
-                  </TabsTrigger>
-                ))}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            {locales.length <= 2 ? (
+              <Tabs value={locale} onValueChange={switchLocale}>
+                <TabsList aria-label={t.releaseLog.noteLocale}>
+                  {locales.map((tag) => (
+                    <TabsTrigger key={tag} value={tag}>
+                      {format.localeName(tag)}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            ) : (
+              <Select value={locale} onValueChange={switchLocale}>
+                <SelectTrigger size="sm" aria-label={t.releaseLog.noteLocale} className="shadow-none">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="shadow-none">
+                  {locales.map((tag) => (
+                    <SelectItem key={tag} value={tag}>
+                      {format.localeName(tag)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ACCEPT_NOTE_MEDIA}
+              className="hidden"
+              onChange={(event) => void handleFileSelect(event)}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={uploadingMedia}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <ImagePlus className="size-4" />
+              {uploadingMedia ? t.releaseLog.uploadingMedia : t.releaseLog.uploadMedia}
+            </Button>
+            <Tabs value={mode} onValueChange={(next) => setMode(next as 'write' | 'preview')}>
+              <TabsList>
+                <TabsTrigger value="write">{t.releaseLog.writeTab}</TabsTrigger>
+                <TabsTrigger value="preview">{t.releaseLog.previewTab}</TabsTrigger>
               </TabsList>
             </Tabs>
-          ) : (
-            <Select value={locale} onValueChange={switchLocale}>
-              <SelectTrigger size="sm" aria-label={t.releaseLog.noteLocale} className="shadow-none">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent className="shadow-none">
-                {locales.map((tag) => (
-                  <SelectItem key={tag} value={tag}>
-                    {format.localeName(tag)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
+          </div>
         </div>
 
         <div className="mt-4 rounded-2xl bg-card px-6 py-5">
-          <NotesEditor key={locale} defaultValue={markdown} placeholder={t.releaseLog.noteEmpty} onChange={edit} />
+          {mode === 'write' ? (
+            <NotesEditor
+              key={`${locale}:${editorNonce}`}
+              defaultValue={markdown}
+              placeholder={t.releaseLog.noteEmpty}
+              onChange={edit}
+              onUploadMedia={uploadInlineMedia}
+            />
+          ) : previewHtml ? (
+            <div className="notes-preview" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+          ) : (
+            <p className="text-sm text-muted-foreground">{t.releaseLog.previewEmpty}</p>
+          )}
         </div>
 
         <div className="mt-4 space-y-3">

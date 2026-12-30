@@ -891,6 +891,49 @@
           "fallbackLocale"
         ]
       },
+      "NoteMediaUploaded": {
+        "type": "object",
+        "properties": {
+          "media": {
+            "type": "object",
+            "properties": {
+              "filename": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video"
+                ]
+              },
+              "contentType": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "filename",
+              "kind",
+              "contentType",
+              "size",
+              "url"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "media"
+        ],
+        "additionalProperties": false
+      },
       "ReleaseMetadata": {
         "type": "object",
         "properties": {
@@ -2065,6 +2108,101 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NotesConfigResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{appSlug}/notes-media": {
+      "post": {
+        "tags": [
+          "发布说明"
+        ],
+        "operationId": "uploadNoteMedia",
+        "summary": "上传发布说明媒体",
+        "description": "以 multipart `file` 上传图片（PNG、JPEG、GIF、WebP、AVIF，最大 15 MiB）或视频（MP4、WebM、MOV、M4V、OGG，最大 50 MiB），用于发布说明。需先开启发布说明。",
+        "parameters": [
+          {
+            "name": "appSlug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已上传的媒体元数据与公开 URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteMediaUploaded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{appSlug}/notes-media/{filename}": {
+      "get": {
+        "tags": [
+          "发布说明"
+        ],
+        "operationId": "getNoteMedia",
+        "summary": "读取发布说明媒体",
+        "description": "公开 302 重定向到已上传发布说明图片或视频的 S3 预签名 GET 地址。",
+        "security": [],
+        "parameters": [
+          {
+            "name": "appSlug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "重定向到存储"
+          },
+          "404": {
+            "description": "媒体不存在或未开启发布说明",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

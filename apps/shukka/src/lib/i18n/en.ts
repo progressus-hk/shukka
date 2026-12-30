@@ -247,6 +247,11 @@ export const en = {
     versionMissing: 'Version not found.',
     notEnabled: 'Release log is not enabled for this app.',
     openSettings: 'Open settings',
+    uploadMedia: 'Upload image / video',
+    uploadingMedia: 'Uploading…',
+    writeTab: 'Write',
+    previewTab: 'Preview',
+    previewEmpty: 'Nothing to preview yet.',
   },
   apiKeys: {
     title: 'API keys',

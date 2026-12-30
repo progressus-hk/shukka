@@ -6,6 +6,7 @@ type NotesEditorProps = {
   defaultValue: string
   placeholder: string
   onChange: (markdown: string) => void
+  onUploadMedia?: (file: File) => Promise<string>
 }
 
 /**
