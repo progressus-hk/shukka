@@ -1,6 +1,6 @@
 import './setup-db.ts'
 import { resetStore } from './store-reset.ts'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const stored = new Map<string, { bytes: Uint8Array; contentType: string }>()
 
@@ -133,6 +133,10 @@ describe('notes-media HTTP routes', () => {
     appId = app.id
     apiKey = await keyFor(app.id)
     await updateNotesConfig(app.id, { enabled: true, locales: ['en-US'], fallbackLocale: 'en-US' })
+  })
+
+  afterAll(async () => {
+    await resetStore()
   })
 
   function uploadFile(file: File, headers: Record<string, string>) {
